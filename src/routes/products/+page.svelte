@@ -1,0 +1,184 @@
+<script lang="ts">
+	import AppShell from '$lib/components/AppShell.svelte';
+	import { Button } from '$lib/components/ui/button/index.js';
+	import { Badge } from '$lib/components/ui/badge/index.js';
+	import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '$lib/components/ui/card/index.js';
+	import { Input } from '$lib/components/ui/input/index.js';
+	import { products as seedProducts } from '$lib/data/trade';
+	import { listProducts, deleteProduct, batchEnrichProducts } from '$lib/api/products';
+	import { csvExportUrl } from '$lib/api/client';
+	import { statusTone } from '$lib/utils/format';
+	import { t } from '$lib/i18n.svelte';
+	import type { Product } from '$lib/data/trade';
+
+	let filter = $state('All');
+	let query = $state('');
+	const filters = ['All', 'Ready', 'Enriched', 'Needs HS Review'];
+	let products = $state<Product[]>([]);
+	let loaded = $state(false);
+	let deleting = $state('');
+	let error = $state('');
+	let batching = $state('');
+	let batchMessage = $state('');
+
+	let pendingCount = $derived(products.filter((p) => p.status !== 'Enriched').length);
+
+	async function runBatchEnrich() {
+		if (!confirm(`Enrich ${pendingCount} produk yang belum lengkap? (AI HS code + SKU otomatis)`)) return;
+		error = '';
+		batchMessage = '';
+		batching = 'enrich';
+		try {
+			const res = await batchEnrichProducts();
+			batchMessage = `Enrich selesai: ${res.data.enrichedCount} produk di-enrich.`;
+			const reload = await listProducts();
+			products = reload.data;
+		} catch {
+			error = 'Gagal menjalankan batch enrich.';
+		} finally {
+			batching = '';
+		}
+	}
+
+	$effect(() => {
+		listProducts()
+			.then((res) => {
+				products = res.data;
+			})
+			.catch(() => {
+				products = seedProducts;
+			})
+			.finally(() => (loaded = true));
+	});
+
+	async function removeProduct(id: string, name: string) {
+		if (!confirm(`Hapus produk "${name}"?`)) return;
+		error = '';
+		deleting = id;
+		try {
+			await deleteProduct(id);
+			products = products.filter((p) => p.id !== id);
+		} catch {
+			error = 'Gagal menghapus produk.';
+		} finally {
+			deleting = '';
+		}
+	}
+
+	let filteredProducts = $derived(
+		products.filter((product) => {
+			const matchesFilter = filter === 'All' || product.status === filter;
+			const matchesQuery = [product.name, product.category, product.origin, product.hs]
+				.join(' ')
+				.toLowerCase()
+				.includes(query.trim().toLowerCase());
+			return matchesFilter && matchesQuery;
+		})
+	);
+
+	function toneVariant(tone: string): 'default' | 'secondary' | 'destructive' | 'outline' {
+		if (tone === 'green') return 'default';
+		if (tone === 'red') return 'destructive';
+		if (tone === 'orange') return 'outline';
+		return 'secondary';
+	}
+</script>
+
+<svelte:head>
+	<title>{t('Produk')} | MauEkspor</title>
+</svelte:head>
+
+<AppShell title="Products" eyebrow="Export product master data">
+	<Card class="bg-gradient-to-br from-background to-secondary/40 shadow-sm p-6 md:p-8">
+		<div class="flex flex-wrap items-end justify-between gap-6">
+			<div class="min-w-0">
+				<Badge variant="secondary">{t('Product intelligence')}</Badge>
+				<CardTitle class="mt-3 text-2xl font-bold leading-tight tracking-tight sm:text-3xl">
+					Structured product data for export readiness.
+				</CardTitle>
+				<CardDescription class="mt-2 max-w-xl leading-relaxed">
+					Capture specifications, packaging, HS candidates, certificates, origin details, and product
+					revisions before compliance analysis or quotation.
+				</CardDescription>
+			</div>
+		<Button href="/products/new">{t('Add product')}</Button>
+		<div class="flex gap-2">
+			<Button variant="outline" href={csvExportUrl('/products/export.csv')}>{t('Export CSV')}</Button>
+			<Button variant="outline" href={csvExportUrl('/products/export.xlsx')}>{t('Excel (.xlsx)')}</Button>
+		</div>
+	</div>
+	{#if pendingCount > 0}
+		<div class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed p-4">
+			<div class="text-sm font-semibold text-muted-foreground">
+				{pendingCount} {t('produk masih butuh AI enrichment')}.
+			</div>
+			<Button size="sm" variant="secondary" disabled={batching === 'enrich'} onclick={runBatchEnrich}>
+				{batching === 'enrich' ? t('Enriching...') : `Enrich semua (${pendingCount})`}
+			</Button>
+		</div>
+	{/if}
+	{#if batchMessage}
+		<p class="mt-3 rounded-lg bg-emerald-500/10 px-3 py-2 text-sm font-bold text-emerald-600">{batchMessage}</p>
+	{/if}
+</Card>
+
+	<div class="flex flex-wrap items-center justify-between gap-3">
+		<div class="flex flex-wrap gap-2">
+			{#each filters as item}
+				<Button
+					variant={filter === item ? 'default' : 'outline'}
+					size="sm"
+					onclick={() => (filter = item)}
+				>
+					{item}
+				</Button>
+			{/each}
+		</div>
+		<Input
+			bind:value={query}
+			type="search"
+			placeholder="Search product, origin, HS..."
+			class="max-w-xs"
+		/>
+	</div>
+
+	<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+		{#each filteredProducts as product}
+			<Card class="transition-all hover:border-ring/40 hover:shadow-md">
+				<a href={`/products/${product.id}`} class="block h-full p-5 no-underline">
+					<div class="flex items-center justify-between gap-3">
+						<Badge variant={toneVariant(statusTone(product.status))}>{product.status}</Badge>
+						<strong class="break-words [overflow-wrap:anywhere] text-2xl font-bold leading-tight tracking-tight sm:text-3xl">{product.readiness}%</strong>
+					</div>
+					<h3 class="mt-4 text-xl font-bold tracking-tight">{product.name}</h3>
+					<p class="mt-1 text-sm text-muted-foreground">{product.category} - {product.origin}</p>
+					<div class="mt-4 grid grid-cols-2 gap-2">
+						<div class="rounded-lg border bg-muted/40 p-3 text-xs font-bold text-muted-foreground">
+							HS <strong class="mt-1 block text-sm font-bold text-foreground">{product.hs}</strong>
+						</div>
+						<div class="rounded-lg border bg-muted/40 p-3 text-xs font-bold text-muted-foreground">
+							MOQ <strong class="mt-1 block text-sm font-bold text-foreground">{product.moq}</strong>
+						</div>
+						<div class="rounded-lg border bg-muted/40 p-3 text-xs font-bold text-muted-foreground">
+							Lead time <strong class="mt-1 block text-sm font-bold text-foreground">{product.leadTime}</strong>
+						</div>
+						<div class="rounded-lg border bg-muted/40 p-3 text-xs font-bold text-muted-foreground">
+							Packaging <strong class="mt-1 block text-sm font-bold text-foreground">{product.packaging}</strong>
+						</div>
+					</div>
+					<div class="mt-3 flex items-center justify-end gap-2">
+						<Button size="sm" variant="outline" href={`/products/${product.id}/edit`}>{t('Edit')}</Button>
+						<Button size="sm" variant="destructive" disabled={deleting === product.id} onclick={(e) => { e.preventDefault(); removeProduct(product.id, product.name); }}>
+							{deleting === product.id ? '...' : 'Hapus'}
+						</Button>
+					</div>
+				</a>
+			</Card>
+		{:else}
+			<div class="rounded-xl border border-dashed p-6 text-center font-semibold text-muted-foreground">{t('No product matched your filter.')}</div>
+		{/each}
+	</div>
+	{#if error}
+		<p class="rounded-lg bg-destructive/10 px-3 py-2 text-sm font-bold text-destructive">{error}</p>
+	{/if}
+</AppShell>
